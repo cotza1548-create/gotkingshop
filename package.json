@@ -1,0 +1,12 @@
+{
+  "name": "gotkingshop-topup-web",
+  "version": "1.0.0",
+  "description": "GOTKINGShop Game Top-Up Website with Admin Backend API",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.1"
+  }
+}
