@@ -1212,7 +1212,9 @@
               if (nr.ok) state.notifyConfig = await nr.json();
             } catch (e) {}
             saveAll();
-            renderAdmin();
+            const activeEl = document.activeElement;
+            const isEditingSettings = silent && (state.adminTab === 'settings' || (activeEl && activeEl.closest && activeEl.closest('#admin-body') && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT')));
+            if (!isEditingSettings) renderAdmin();
             renderTracker();
             if (!silent) toast('อัปเดตออเดอร์ล่าสุดแล้ว', 'success');
           }
