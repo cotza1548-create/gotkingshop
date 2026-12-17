@@ -744,7 +744,7 @@
       adminGameId: 'freefire',
       fails: 0,
       lockUntil: 0,
-      notifyConfig: { discordWebhookUrl: '', telegramBotToken: '', telegramChatId: '', lineChannelToken: '', lineAdminUserId: '' }
+      notifyConfig: { slipokApiUrl: 'https://api.slipok.com/api/line/apikey/83909', slipokApiKey: '', discordWebhookUrl: '', discordBotToken: '', discordChannelId: '', telegramBotToken: '', telegramChatId: '', lineChannelToken: '', lineAdminUserId: '', botConnected: false, botTag: '' }
     };
 
     try {
@@ -1142,14 +1142,21 @@
     }
 
     async function apiUploadSlip(orderId, slipData) {
-      if (!CAN_API) return;
+      if (!CAN_API) return { ok: true, verified: false, order: { status: 'แนบสลิปแล้ว' } };
       try {
-        await fetch(`/api/orders/${encodeURIComponent(orderId)}/slip`, {
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/slip`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ slipData, status: 'แนบสลิปแล้ว' })
         });
-      } catch (e) {}
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          return { ok: false, error: data.error || 'สลิปไม่ผ่านการตรวจสอบ กรุณาตรวจสอบรูปสลิปอีกครั้ง' };
+        }
+        return data;
+      } catch (e) {
+        return { ok: false, error: 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง' };
+      }
     }
 
     async function apiSaveCatalog() {
@@ -1312,19 +1319,33 @@
       reader.readAsDataURL(f);
     });
 
-    document.getElementById('confirm-slip-btn').addEventListener('click', () => {
+    document.getElementById('confirm-slip-btn').addEventListener('click', async () => {
       if (!state.activeOrder) return;
       if (!state.pendingSlip) {
         toast('กรุณาแนบรูปสลิปโอนเงินก่อนกดยืนยัน', 'error');
         return;
       }
+      const btn = document.getElementById('confirm-slip-btn');
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ กำลังตรวจสอบสลิป...';
+      const result = await apiUploadSlip(state.activeOrder.orderId, state.pendingSlip);
+      btn.disabled = false;
+      btn.textContent = origText;
+      if (!result || !result.ok) {
+        toast((result && result.error) || 'สลิปไม่ผ่านการตรวจสอบ', 'error');
+        return;
+      }
       state.activeOrder.slipData = state.pendingSlip;
-      state.activeOrder.status = 'แนบสลิปแล้ว';
+      state.activeOrder.status = (result.order && result.order.status) || (result.verified ? 'กำลังเติม' : 'แนบสลิปแล้ว');
       saveAll();
       renderTracker();
-      apiUploadSlip(state.activeOrder.orderId, state.pendingSlip);
       document.getElementById('pay-modal').classList.add('hidden');
-      toast(`บันทึกสลิปออเดอร์ ${state.activeOrder.orderId} แล้ว!`, 'success');
+      if (result.verified) {
+        toast(`✅ ตรวจสลิปผ่านแล้ว! ออเดอร์ ${state.activeOrder.orderId} กำลังดำเนินการเติมทันที`, 'success');
+      } else {
+        toast(`บันทึกสลิปออเดอร์ ${state.activeOrder.orderId} แล้ว!`, 'success');
+      }
       document.getElementById('tracker-section').scrollIntoView({ behavior: 'smooth' });
     });
 
@@ -1551,26 +1572,43 @@
             <div><label class="block text-xs text-slate-400 mb-1">รหัสผ่านแอดมินใหม่ (เว้นว่างหากไม่เปลี่ยน)</label><input id="cfg-pass" type="password" placeholder="รหัสผ่านใหม่..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-sm text-white" /></div>
             <button id="cfg-save" type="button" class="px-4 py-2 rounded-xl bg-cyber text-void font-bold text-xs">บันทึกการตั้งค่า</button>
           </div>
-          <div class="space-y-3 p-4 rounded-xl bg-void/80 border border-cyber/30">
+          <div class="space-y-3 p-4 rounded-xl bg-void/80 border border-emerald-400/35">
             <div>
-              <h4 class="text-sm font-extrabold text-cyber">🔔 แจ้งเตือนออเดอร์เข้ามือถือ (แม้ไม่ได้เปิดหน้าเว็บ)</h4>
-              <p class="text-[11px] text-slate-400">ใส่ช่องทางที่ต้องการให้เด้งเตือนทันทีเมื่อมีออเดอร์ใหม่หรือสลิปเข้า (แนะนำ Discord หรือ Telegram ฟรีไม่จำกัด)</p>
+              <h4 class="text-sm font-extrabold text-emerald-300">🛡️ ระบบตรวจสลิปอัตโนมัติ (SlipOK API)</h4>
+              <p class="text-[11px] text-slate-400">ตรวจยอดโอน + ชื่อบัญชี + สลิปซ้ำกับธนาคารทันที เมื่อผ่านจะเปลี่ยนสถานะเป็น "กำลังเติม" และส่ง UID เข้า Discord อัตโนมัติ</p>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs text-slate-300 mb-1">SlipOK API URL</label><input id="nfy-slipok-url" value="${state.notifyConfig.slipokApiUrl || 'https://api.slipok.com/api/line/apikey/83909'}" placeholder="https://api.slipok.com/api/line/apikey/..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">SlipOK API Key</label><input id="nfy-slipok-key" value="${state.notifyConfig.slipokApiKey || ''}" placeholder="เช่น SLIPOK4486LWJ" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+            </div>
+          </div>
+          <div class="space-y-3 p-4 rounded-xl bg-void/80 border border-cyber/30">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-sm font-extrabold text-cyber">🤖 บอท Discord แจ้งออเดอร์ & ปิดงานอัตโนมัติ (GOTKING Bot)</h4>
+                <p class="text-[11px] text-slate-400">เมื่อคุณเติมเสร็จและส่งรูปหลักฐานลงในห้อง Discord บอทจะเปลี่ยนสถานะบนเว็บเป็น "เติมสำเร็จ" ให้อัตโนมัติทันที</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${state.notifyConfig.botConnected ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-white/10 text-slate-400'}">${state.notifyConfig.botConnected ? '🟢 บอทออนไลน์ (' + (state.notifyConfig.botTag || 'GOTKING Bot') + ')' : '⚪ รอเชื่อมต่อบอท'}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs text-slate-300 mb-1">Discord Bot Token (จาก Developer Portal)</label><input id="nfy-bot-token" type="password" value="${state.notifyConfig.discordBotToken || ''}" placeholder="วาง Bot Token ที่นี่..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">Discord Channel ID (คลิกขวาห้อง #ทั่วไป -> คัดลอก ID ช่อง)</label><input id="nfy-bot-channel" value="${state.notifyConfig.discordChannelId || ''}" placeholder="เช่น 1358189730470797525" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
             </div>
             <div>
-              <label class="block text-xs text-slate-300 mb-1">Discord Webhook URL (ง่ายสุด: สร้าง Webhook ในห้อง Discord แล้ววางลิงก์)</label>
+              <label class="block text-xs text-slate-300 mb-1">Discord Webhook URL (สำรองกรณีไม่ได้ใส่ Bot Token)</label>
               <input id="nfy-discord" value="${state.notifyConfig.discordWebhookUrl || ''}" placeholder="https://discord.com/api/webhooks/..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" />
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div><label class="block text-xs text-slate-300 mb-1">Telegram Bot Token</label><input id="nfy-tg-token" value="${state.notifyConfig.telegramBotToken || ''}" placeholder="123456:ABC-DEF..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
-              <div><label class="block text-xs text-slate-300 mb-1">Telegram Chat ID</label><input id="nfy-tg-chat" value="${state.notifyConfig.telegramChatId || ''}" placeholder="เช่น 987654321" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">Telegram Bot Token (ไม่บังคับ)</label><input id="nfy-tg-token" value="${state.notifyConfig.telegramBotToken || ''}" placeholder="123456:ABC-DEF..." class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">Telegram Chat ID (ไม่บังคับ)</label><input id="nfy-tg-chat" value="${state.notifyConfig.telegramChatId || ''}" placeholder="เช่น 987654321" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div><label class="block text-xs text-slate-300 mb-1">LINE OA Channel Access Token</label><input id="nfy-line-token" value="${state.notifyConfig.lineChannelToken || ''}" placeholder="Token จาก LINE Developers" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
-              <div><label class="block text-xs text-slate-300 mb-1">LINE Admin User ID</label><input id="nfy-line-uid" value="${state.notifyConfig.lineAdminUserId || ''}" placeholder="Uxxxxxxxxxxxxxxxx" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">LINE OA Channel Access Token (ไม่บังคับ)</label><input id="nfy-line-token" value="${state.notifyConfig.lineChannelToken || ''}" placeholder="Token จาก LINE Developers" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
+              <div><label class="block text-xs text-slate-300 mb-1">LINE Admin User ID (ไม่บังคับ)</label><input id="nfy-line-uid" value="${state.notifyConfig.lineAdminUserId || ''}" placeholder="Uxxxxxxxxxxxxxxxx" class="w-full px-3 py-2 rounded-lg bg-hud border border-white/15 text-xs text-white" /></div>
             </div>
             <div class="flex flex-wrap gap-2 pt-1">
-              <button id="nfy-save" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 text-void font-black text-xs">บันทึกแจ้งเตือน</button>
-              <button id="nfy-test" type="button" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs">🔔 ทดสอบส่งแจ้งเตือน</button>
+              <button id="nfy-save" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 text-void font-black text-xs">บันทึกตั้งค่าตรวจสลิป & บอท</button>
+              <button id="nfy-test" type="button" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs">🔔 ทดสอบส่งเข้า Discord</button>
             </div>
           </div>
         `;
@@ -1646,6 +1684,10 @@
       }
       if (e.target.id === 'nfy-save' || e.target.id === 'nfy-test') {
         const payload = {
+          slipokApiUrl: document.getElementById('nfy-slipok-url').value.trim(),
+          slipokApiKey: document.getElementById('nfy-slipok-key').value.trim(),
+          discordBotToken: document.getElementById('nfy-bot-token').value.trim(),
+          discordChannelId: document.getElementById('nfy-bot-channel').value.trim(),
           discordWebhookUrl: document.getElementById('nfy-discord').value.trim(),
           telegramBotToken: document.getElementById('nfy-tg-token').value.trim(),
           telegramChatId: document.getElementById('nfy-tg-chat').value.trim(),
@@ -1662,7 +1704,13 @@
               body: JSON.stringify(payload)
             });
             if (!sr.ok) { toast('บันทึกไม่สำเร็จ กรุณาตรวจสอบรหัสแอดมิน', 'error'); return; }
-            if (e.target.id === 'nfy-save') { toast('บันทึกตั้งค่าแจ้งเตือนแล้ว!', 'success'); return; }
+            const sd = await sr.json().catch(() => ({}));
+            if (sd) {
+              state.notifyConfig.botConnected = !!sd.botConnected;
+              state.notifyConfig.botTag = sd.botTag || '';
+              renderAdmin();
+            }
+            if (e.target.id === 'nfy-save') { toast(sd.botConnected ? 'บันทึกแล้ว! บอท Discord ออนไลน์พร้อมใช้งาน' : 'บันทึกตั้งค่าตรวจสลิป & บอทแล้ว!', 'success'); return; }
             const tr = await fetch('/api/admin/notify/test', {
               method: 'POST',
               headers: { 'x-admin-user': CONFIG.adminUser, 'x-admin-pass': CONFIG.adminPass }
