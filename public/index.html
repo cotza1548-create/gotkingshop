@@ -147,7 +147,12 @@
         </a>
       </nav>
 
-      <div class="flex items-center gap-2.5">
+      <div class="flex items-center gap-2">
+        <button id="open-status-modal-btn" type="button" onclick="openOrderStatusModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-cyber/30 text-cyan-200 text-xs font-bold transition-all">
+          <span id="header-status-dot" class="hidden w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+          <i data-lucide="activity" class="w-3.5 h-3.5 text-cyber"></i>
+          <span>สถานะ</span>
+        </button>
         <button id="copy-line-top-btn" type="button" class="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-bold transition-all">
           <i data-lucide="message-circle" class="w-4 h-4"></i>
           <span id="top-line-label">LINE: @436itbwd</span>
@@ -602,6 +607,20 @@
     <div class="relative max-w-lg w-full">
       <button id="close-slip-zoom" type="button" class="absolute -top-10 right-0 px-3 py-1.5 rounded-lg bg-white/15 text-white text-xs font-bold">ปิดรูปสลิป ✕</button>
       <img id="slip-zoom-img" src="" alt="Slip Full" class="w-full max-h-[80vh] object-contain rounded-2xl border border-cyber/40 bg-void" />
+    </div>
+  </div>
+
+  <!-- Live Customer Order Status Modal -->
+  <div id="order-status-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md overflow-y-auto">
+    <div class="hud-panel rounded-2xl max-w-md w-full border border-cyber/50 shadow-[0_0_40px_rgba(0,240,255,0.2)] overflow-hidden my-auto">
+      <div class="px-5 py-4 border-b border-white/10 bg-void/85 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full bg-cyber animate-pulse"></span>
+          <h3 class="text-base font-extrabold text-white">ติดตามสถานะออเดอร์สด</h3>
+        </div>
+        <button type="button" onclick="closeOrderStatusModal()" class="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 text-xs font-bold">✕</button>
+      </div>
+      <div id="order-status-modal-body" class="p-5 space-y-4"></div>
     </div>
   </div>
 
@@ -1254,21 +1273,186 @@
       } catch (e) {}
     }
 
-    async function apiSyncCustomerStatuses() {
-      if (!CAN_API || !state.orders.length) return;
+    let trackingOrderId = '';
+    let fastStatusTimer = null;
+
+    function playSuccessChime() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+        osc.frequency.setValueAtTime(880, ctx.currentTime + 0.12);
+        osc.frequency.setValueAtTime(1174.66, ctx.currentTime + 0.24);
+        gain.gain.setValueAtTime(0.22, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.55);
+      } catch (e) {}
+    }
+
+    function updateHeaderStatusIndicator() {
+      const dot = document.getElementById('header-status-dot');
+      if (!dot) return;
+      const hasActive = state.orders.some(o => o.status === 'กำลังเติม' || o.status === 'แนบสลิปแล้ว');
+      dot.classList.toggle('hidden', !hasActive);
+    }
+
+    function renderOrderStatusModal() {
+      const body = document.getElementById('order-status-modal-body');
+      if (!body) return;
+      const ord = state.orders.find(o => o.orderId === trackingOrderId) || state.orders[0];
+      if (!ord) {
+        body.innerHTML = `
+          <div class="text-center py-6 space-y-3">
+            <p class="text-sm text-slate-300">ยังไม่มีรายการสั่งซื้อในเครื่องนี้</p>
+            <button type="button" onclick="closeOrderStatusModal(); document.getElementById('terminal').scrollIntoView({behavior:'smooth'});" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyber to-royal text-void font-extrabold text-xs">ไปหน้าเลือกเติมเกม</button>
+          </div>`;
+        return;
+      }
+      trackingOrderId = ord.orderId;
+      const st = ord.status || 'รอแนบสลิป';
+      const isDone = st === 'สำเร็จ';
+      const isProcessing = st === 'กำลังเติม' || st === 'แนบสลิปแล้ว';
+      const isSlipOk = isDone || isProcessing;
+
+      const bannerHtml = isDone
+        ? `<div class="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/45 text-center space-y-1">
+             <div class="text-2xl">🎉</div>
+             <div class="text-base font-black text-emerald-300">เติมสำเร็จแล้ว!</div>
+             <p class="text-xs text-slate-200">ระบบดำเนินการเติมเข้าไอดีเรียบร้อย กรุณาเข้าเกมเช็กยอดได้เลยครับ</p>
+           </div>`
+        : isProcessing
+          ? `<div class="p-4 rounded-2xl bg-amber-500/15 border border-amber-400/45 text-center space-y-1.5">
+               <div class="inline-flex items-center gap-2 text-amber-300 font-black text-sm">
+                 <span class="w-3 h-3 rounded-full border-2 border-amber-300 border-t-transparent animate-spin"></span>
+                 <span>กำลังดำเนินการเติมเข้าไอดี...</span>
+               </div>
+               <p class="text-xs text-slate-300">ตรวจสลิปผ่านแล้ว! กรุณารอสักครู่ (ปกติ 1–5 นาที) หน้านี้จะอัปเดตอัตโนมัติทันทีที่เติมเสร็จ</p>
+             </div>`
+          : `<div class="p-4 rounded-2xl bg-rose-500/15 border border-rose-400/40 text-center space-y-1">
+               <div class="text-sm font-black text-rose-300">รอแนบสลิปโอนเงิน</div>
+               <p class="text-xs text-slate-300">กรุณาชำระเงินและแนบสลิปเพื่อให้ระบบเริ่มเติมเกม</p>
+             </div>`;
+
+      body.innerHTML = `
+        ${bannerHtml}
+        <div class="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-void/90 border border-white/10">
+          <div>
+            <span class="text-[11px] text-slate-400 block">เลขออเดอร์</span>
+            <span class="font-mono font-black text-cyber text-base">${ord.orderId}</span>
+          </div>
+          <button type="button" onclick="copyStr('${ord.orderId}', 'คัดลอกเลขออเดอร์ ${ord.orderId} แล้ว')" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold">คัดลอกเลข</button>
+        </div>
+
+        <div class="space-y-2.5 px-1">
+          <div class="flex items-center gap-3">
+            <span class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${isSlipOk ? 'bg-emerald-500 text-void' : 'bg-white/10 text-slate-400'}">${isSlipOk ? '✓' : '1'}</span>
+            <div class="flex-1">
+              <div class="text-xs font-bold ${isSlipOk ? 'text-emerald-300' : 'text-slate-300'}">ตรวจสลิป &amp; ยืนยันยอดเงิน</div>
+              <div class="text-[11px] text-slate-400">${isSlipOk ? 'ตรวจสอบยอดเงินเข้าบัญชีเรียบร้อยแล้ว' : 'รออัปโหลดสลิปโอนเงิน'}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-3">
+            <span class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${isDone ? 'bg-emerald-500 text-void' : isProcessing ? 'bg-amber-400 text-void animate-pulse' : 'bg-white/10 text-slate-400'}">${isDone ? '✓' : '2'}</span>
+            <div class="flex-1">
+              <div class="text-xs font-bold ${isDone ? 'text-emerald-300' : isProcessing ? 'text-amber-300' : 'text-slate-400'}">กำลังเติมเข้าไอดีเกม</div>
+              <div class="text-[11px] text-slate-400">${isDone ? 'จัดส่งแพ็กเกจเข้าไอดีเรียบร้อย' : isProcessing ? 'แอดมินกำลังจัดส่งไอเทมเข้าไอดีของคุณ...' : 'รอดำเนินการ'}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-3">
+            <span class="w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${isDone ? 'bg-emerald-500 text-void' : 'bg-white/10 text-slate-400'}">${isDone ? '✓' : '3'}</span>
+            <div class="flex-1">
+              <div class="text-xs font-bold ${isDone ? 'text-emerald-300' : 'text-slate-400'}">เติมสำเร็จแล้ว</div>
+              <div class="text-[11px] text-slate-400">${isDone ? 'พร้อมใช้งานในเกมทันที' : 'รออัปเดตสถานะอัตโนมัติ'}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-void/75 border border-white/10 space-y-1.5 text-xs">
+          <div class="flex justify-between"><span class="text-slate-400">เกม / แพ็กเกจ</span><span class="text-white font-bold">${ord.gameName} • ${ord.pkgName} x${ord.qty || 1}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">${ord.idLabel || 'UID'}</span><span class="text-cyan-300 font-mono font-bold">${ord.playerId}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">ยอดชำระ</span><span class="text-emerald-300 font-black">${thb(ord.total)}</span></div>
+          <div class="flex justify-between"><span class="text-slate-400">เวลาสั่งซื้อ</span><span class="text-slate-300">${ord.time || '-'}</span></div>
+        </div>
+
+        <div class="flex flex-col gap-2 pt-1">
+          ${!isSlipOk ? `<button type="button" onclick="closeOrderStatusModal(); openPayModal(state.orders.find(o=>o.orderId==='${ord.orderId}'));" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyber to-royal text-void font-black text-xs">แนบสลิปโอนเงินเลย</button>` : ''}
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="apiSyncCustomerStatuses(true)" class="py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs">🔄 รีเฟรชสถานะ</button>
+            <a href="https://line.me/R/ti/p/${encodeURIComponent(CONFIG.lineId || '@436itbwd')}" target="_blank" rel="noopener" class="py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 font-bold text-xs text-center">ทัก LINE ขอหลักฐาน</a>
+          </div>
+          <p class="text-[11px] text-center text-slate-400">อัปเดตสถานะอัตโนมัติทุก 4 วินาที • ต้องการสลิปหลักฐานทัก LINE ${CONFIG.lineId || '@436itbwd'}</p>
+        </div>
+      `;
+    }
+
+    function openOrderStatusModal(orderId) {
+      if (orderId) trackingOrderId = orderId;
+      else if (!trackingOrderId && state.orders[0]) trackingOrderId = state.orders[0].orderId;
+      renderOrderStatusModal();
+      const modal = document.getElementById('order-status-modal');
+      if (modal) modal.classList.remove('hidden');
+      apiSyncCustomerStatuses(false);
+      if (fastStatusTimer) clearInterval(fastStatusTimer);
+      fastStatusTimer = setInterval(() => {
+        const m = document.getElementById('order-status-modal');
+        if (!m || m.classList.contains('hidden')) {
+          clearInterval(fastStatusTimer);
+          fastStatusTimer = null;
+          return;
+        }
+        apiSyncCustomerStatuses(false);
+      }, 4000);
+    }
+
+    function closeOrderStatusModal() {
+      const modal = document.getElementById('order-status-modal');
+      if (modal) modal.classList.add('hidden');
+      if (fastStatusTimer) {
+        clearInterval(fastStatusTimer);
+        fastStatusTimer = null;
+      }
+    }
+
+    document.getElementById('order-status-modal').addEventListener('click', e => {
+      if (e.target.id === 'order-status-modal') closeOrderStatusModal();
+    });
+
+    async function apiSyncCustomerStatuses(manual = false) {
+      updateHeaderStatusIndicator();
+      if (!CAN_API || !state.orders.length) {
+        if (manual) toast('อัปเดตสถานะล่าสุดแล้ว', 'info');
+        return;
+      }
       try {
         const ids = state.orders.map(o => o.orderId).slice(0, 20).join(',');
         const res = await fetch(`/api/orders/status?ids=${encodeURIComponent(ids)}`);
         if (res.ok) {
           const map = await res.json();
           let changed = false;
+          let newlyCompleted = null;
           state.orders.forEach(o => {
             if (map[o.orderId] && map[o.orderId].status !== o.status) {
+              const prev = o.status;
               o.status = map[o.orderId].status;
               changed = true;
+              if (prev !== 'สำเร็จ' && o.status === 'สำเร็จ') newlyCompleted = o;
             }
           });
-          if (changed) { saveAll(); renderTracker(); }
+          updateHeaderStatusIndicator();
+          if (changed) {
+            saveAll();
+            renderTracker();
+            renderOrderStatusModal();
+          }
+          if (newlyCompleted) {
+            playSuccessChime();
+            toast(`🎉 ออเดอร์ ${newlyCompleted.orderId} เติมสำเร็จแล้ว!`, 'success');
+          } else if (manual) {
+            toast('อัปเดตสถานะล่าสุดแล้ว', 'success');
+          }
         }
       } catch (e) {}
     }
@@ -1348,7 +1532,7 @@
       } else {
         toast(`บันทึกสลิปออเดอร์ ${state.activeOrder.orderId} แล้ว!`, 'success');
       }
-      document.getElementById('tracker-section').scrollIntoView({ behavior: 'smooth' });
+      openOrderStatusModal(state.activeOrder.orderId);
     });
 
     function orderCopyText(o) {
